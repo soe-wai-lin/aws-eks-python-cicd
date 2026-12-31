@@ -1,0 +1,24 @@
+# Optional alternative to Service type LoadBalancer.
+# Requires AWS Load Balancer Controller installed in the EKS cluster,
+# plus an ACM certificate and a DNS record. Do not apply as-is.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: python-api
+  namespace: python-api
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: python-api
+                port:
+                  number: 80

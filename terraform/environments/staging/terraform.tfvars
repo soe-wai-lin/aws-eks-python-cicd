@@ -1,0 +1,12 @@
+aws_region          = "ap-southeast-1"
+project_name        = "python-api"
+environment         = "staging"
+kubernetes_version  = "1.36"
+vpc_cidr            = "10.50.0.0/16"
+availability_zones  = ["ap-southeast-1a", "ap-southeast-1b"]
+public_subnets      = ["10.50.0.0/24", "10.50.1.0/24"]
+private_subnets     = ["10.50.10.0/24", "10.50.11.0/24"]
+node_instance_type  = "t3.medium"
+node_desired_size   = 2
+node_min_size       = 2
+node_max_size       = 4
