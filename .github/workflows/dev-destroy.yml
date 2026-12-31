@@ -67,12 +67,6 @@ jobs:
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
 
-      - name: Force unlock Terraform state
-        working-directory: ${{ env.TF_DIR }}
-        run: |
-          terraform force-unlock -force \
-            a1e84710-9b1c-06ca-7d0f-bd18136617b8
-
       - name: Check Terraform state
         working-directory: ${{ env.TF_DIR }}
         run: |
