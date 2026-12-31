@@ -27,7 +27,7 @@ env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   TF_DIR: terraform/environments/dev
-  TF_STATE_KEY: python-api/dev/terraform.tfstate
+  TF_STATE_KEY: aws-eks-python-cicd/dev/terraform.tfstate
 
 jobs:
 
