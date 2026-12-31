@@ -1,23 +1,25 @@
-name: CI-CD
+
+name: Python API - Dev CI/CD
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - "app/**"
       - "k8s/**"
       - "terraform/**"
-      - ".github/workflows/ci-cd.yml"
+      - ".github/workflows/**"
       - "Dockerfile"
       - ".dockerignore"
+
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
 
 concurrency:
-  group: deploy-dev
+  group: python-api-dev
   cancel-in-progress: false
 
 env:
@@ -25,40 +27,190 @@ env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   TF_DIR: terraform/environments/dev
+  TF_STATE_KEY: python-api/dev/terraform.tfstate
 
 jobs:
+
+  # -----------------------------------------------
+  # JOB 1: APPLICATION CI
+  # -----------------------------------------------
+
   test:
-    name: Test and validate
+    name: Python CI and Docker Validation
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: app/requirements.txt
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r app/requirements.txt
           pip install pytest
-      - name: Run tests
+
+      - name: Run unit tests
         run: pytest -q app/tests
-      - name: Validate Docker build
+
+      - name: Build Docker image
         run: docker build -t python-api:test .
 
-  deploy:
-    name: Provision and deploy to EKS (dev)
+
+  # -----------------------------------------------
+  # JOB 2: TERRAFORM PLAN
+  # -----------------------------------------------
+
+  terraform-plan:
+    name: Terraform Plan
     needs: test
     runs-on: ubuntu-latest
-    environment: dev
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Configure AWS credentials using OIDC
+    environment: dev
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials - Plan Role
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_PLAN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+
+      - name: Terraform format
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ env.TF_STATE_KEY }}" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform validate
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform plan \
+            -var-file="terraform.tfvars" \
+            -out=tfplan
+
+      - name: Upload Terraform plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-terraform-plan
+          path: terraform/environments/dev/tfplan
+          retention-days: 1
+
+
+  # -----------------------------------------------
+  # JOB 3: TERRAFORM APPLY
+  # -----------------------------------------------
+
+  terraform-apply:
+    name: Terraform Apply
+    needs: terraform-plan
+    runs-on: ubuntu-latest
+
+    environment: dev
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials - Apply Role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_APPLY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ env.TF_STATE_KEY }}" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Download Terraform plan
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-terraform-plan
+          path: terraform/environments/dev/
+
+      - name: Terraform apply
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform apply -auto-approve tfplan
+
+      - name: Export Terraform outputs
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          echo "ECR_REPOSITORY_URL=$(terraform output -raw ecr_repository_url)" >> "$GITHUB_ENV"
+          echo "EKS_CLUSTER_NAME=$(terraform output -raw cluster_name)" >> "$GITHUB_ENV"
+
+
+  # -----------------------------------------------
+  # JOB 4: BUILD AND DEPLOY APPLICATION
+  # -----------------------------------------------
+
+  deploy:
+    name: Deploy Python API to EKS
+    needs: terraform-apply
+    runs-on: ubuntu-latest
+
+    environment: dev
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials - Apply Role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_APPLY }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Setup Terraform
@@ -66,23 +218,19 @@ jobs:
         with:
           terraform_version: "1.10.5"
 
-      - name: Terraform format and validate
+      - name: Terraform init
         working-directory: ${{ env.TF_DIR }}
         run: |
-          terraform fmt -check -recursive ../../..
           terraform init \
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
-            -backend-config="key=python-api/dev/terraform.tfstate" \
+            -backend-config="key=${{ env.TF_STATE_KEY }}" \
             -backend-config="region=${{ env.AWS_REGION }}" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
-          terraform validate
 
-      - name: Terraform apply
+      - name: Read Terraform outputs
         working-directory: ${{ env.TF_DIR }}
         run: |
-          terraform apply -auto-approve \
-            -var-file="terraform.tfvars"
           echo "ECR_REPOSITORY_URL=$(terraform output -raw ecr_repository_url)" >> "$GITHUB_ENV"
           echo "EKS_CLUSTER_NAME=$(terraform output -raw cluster_name)" >> "$GITHUB_ENV"
 
@@ -91,15 +239,11 @@ jobs:
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build and push image
-        env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-          IMAGE_TAG: ${{ github.sha }}
         run: |
           docker build --pull \
-            -t "${ECR_REPOSITORY_URL}:${IMAGE_TAG}" \
-            -t "${ECR_REPOSITORY_URL}:latest" .
-          docker push "${ECR_REPOSITORY_URL}:${IMAGE_TAG}"
-          docker push "${ECR_REPOSITORY_URL}:latest"
+            -t "${ECR_REPOSITORY_URL}:${GITHUB_SHA}" .
+
+          docker push "${ECR_REPOSITORY_URL}:${GITHUB_SHA}"
 
       - name: Configure kubectl
         run: |
@@ -113,9 +257,13 @@ jobs:
           kubectl apply -n python-api -f k8s/configmap.yaml
           kubectl apply -n python-api -f k8s/deployment.yaml
           kubectl apply -n python-api -f k8s/service.yaml
+
           kubectl set image deployment/python-api \
             python-api="${ECR_REPOSITORY_URL}:${GITHUB_SHA}" \
             -n python-api
+
           kubectl rollout status deployment/python-api \
-            -n python-api --timeout=5m
+            -n python-api \
+            --timeout=5m
+
           kubectl get pods,svc -n python-api

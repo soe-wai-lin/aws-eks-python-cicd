@@ -84,12 +84,17 @@ In GitHub → Settings → Secrets and variables → Actions:
 
 Repository variables:
 - `AWS_REGION` = `ap-southeast-1`
-- `AWS_ROLE_ARN` = value of `terraform output -raw github_actions_role_arn`
+- `AWS_ROLE_ARN_PLAN` = ARN of the dev Terraform plan role
+- `AWS_ROLE_ARN_APPLY` = ARN of the dev Terraform apply role
 
 Repository secrets:
-- `TF_STATE_BUCKET` = value of `terraform output -raw tf_state_bucket`
+- `TF_STATE_BUCKET` = name of the existing S3 bucket that stores dev Terraform state
 
-Create a GitHub Environment named `dev`. For production, use required reviewers and branch restrictions.
+Create or use a GitHub Environment named `dev`. Configure required reviewers or branch restrictions on `dev` as appropriate. The plan role and apply role must both trust GitHub Actions through OIDC and allow the workflow's repository/environment subject:
+
+```text
+repo:soe-wai-lin/aws-eks-python-cicd:environment:dev
+```
 
 No AWS access key or secret key is stored in GitHub. The workflow receives short-lived AWS credentials through OIDC.
 

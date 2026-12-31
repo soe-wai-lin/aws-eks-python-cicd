@@ -1,6 +1,6 @@
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "5.21.0"
+  version = "6.9.0"
 
   name = var.name
   cidr = var.vpc_cidr
@@ -22,8 +22,8 @@ module "vpc" {
   }
 
   tags = {
-    Project     = var.name
-    ManagedBy   = "Terraform"
+    Project   = var.name
+    ManagedBy = "Terraform"
   }
 }
 

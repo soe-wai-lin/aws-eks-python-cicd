@@ -1,4 +1,5 @@
-name: Destroy dev infrastructure (manual)
+
+name: Destroy Dev Infrastructure
 
 on:
   workflow_dispatch:
@@ -9,27 +10,42 @@ on:
         type: string
 
 permissions:
-  id-token: write
   contents: read
+  id-token: write
 
 jobs:
   destroy:
+    name: Terraform Destroy
     if: ${{ inputs.confirm == 'DESTROY-DEV' }}
+
     runs-on: ubuntu-latest
+
     environment: dev
+
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       TF_INPUT: "false"
+      TF_IN_AUTOMATION: "true"
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials - Apply Role
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-      - uses: hashicorp/setup-terraform@v3
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_APPLY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.10.5"
-      - name: Terraform destroy
+
+      - name: Terraform init
         working-directory: terraform/environments/dev
         run: |
           terraform init \
@@ -38,4 +54,10 @@ jobs:
             -backend-config="region=${{ env.AWS_REGION }}" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
-          terraform destroy -auto-approve -var-file=terraform.tfvars
+
+      - name: Terraform destroy
+        working-directory: terraform/environments/dev
+        run: |
+          terraform destroy \
+            -auto-approve \
+            -var-file="terraform.tfvars"
