@@ -28,4 +28,4 @@ spec:
 
   # inboundCIDRs: [$INBOUND_CIDRS]
   inboundCIDRs: 
-    - 115.164.42.91/32  ## can get this ip ( curl -s https://checkip.amazonaws.com )
+    - 115.164.73.98/32  ## can get this ip ( curl -s https://checkip.amazonaws.com )
