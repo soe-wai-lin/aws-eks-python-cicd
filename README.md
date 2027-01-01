@@ -8,8 +8,9 @@ Python → Docker → GitHub Actions → Amazon ECR → Terraform → Amazon EKS
 ```text
 project-root/
 ├── .github/workflows/
-│   ├── ci-cd.yml
-│   └── terraform-destroy.yml
+│   ├── app-deploy.yml
+│   ├── infrastructure.yml
+│   └── dev-destroy.yml
 ├── app/
 │   ├── src/main.py
 │   ├── tests/test_app.py
@@ -78,19 +79,22 @@ The bootstrap creates an IAM role trusted only by the `main` branch of the repos
 
 If your AWS account already has the GitHub OIDC provider, import or reuse it instead of creating a duplicate provider.
 
-## 5. Configure GitHub repository settings
+## 5. Configure GitHub Actions environment settings
 
-In GitHub → Settings → Secrets and variables → Actions:
+Create a GitHub Environment named `dev` under **Settings → Environments**.
+For the `dev` environment, configure:
 
-Repository variables:
+Environment variables:
 - `AWS_REGION` = `ap-southeast-1`
 - `AWS_ROLE_ARN_PLAN` = ARN of the dev Terraform plan role
 - `AWS_ROLE_ARN_APPLY` = ARN of the dev Terraform apply role
 
-Repository secrets:
+Environment secrets:
 - `TF_STATE_BUCKET` = name of the existing S3 bucket that stores dev Terraform state
 
-Create or use a GitHub Environment named `dev`. Configure required reviewers or branch restrictions on `dev` as appropriate. The plan role and apply role must both trust GitHub Actions through OIDC and allow the workflow's repository/environment subject:
+For environment-specific deployments, repeat these settings with separate environment names and separate AWS accounts or resource prefixes for staging and production.
+
+Configure required reviewers or branch restrictions on `dev` as appropriate. The plan role and apply role must both trust GitHub Actions through OIDC and allow the workflow's repository/environment subject:
 
 ```text
 repo:soe-wai-lin/aws-eks-python-cicd:environment:dev
@@ -100,7 +104,7 @@ No AWS access key or secret key is stored in GitHub. The workflow receives short
 
 ## 6. Deploy
 
-Review `terraform/environments/dev/terraform.tfvars`, then push to `main`:
+Review `terraform/environments/dev/terraform.tfvars`, then push Terraform or application changes to `main`:
 
 ```bash
 git add .
@@ -108,17 +112,21 @@ git commit -m "Add Python API CI/CD pipeline"
 git push origin main
 ```
 
-The workflow:
-1. Installs Python dependencies and runs pytest.
-2. Builds the Docker image.
-3. Assumes the AWS role using OIDC.
-4. Initializes the remote S3 Terraform backend.
-5. Applies the dev infrastructure.
-6. Builds and pushes an commit-SHA image to ECR.
-7. Updates kubeconfig and deploys the manifests to EKS.
-8. Waits for the Kubernetes rollout to complete.
+The workflows are intentionally separate:
+
+- `infrastructure.yml` validates and plans Terraform on pull requests. A push to `main` or a manual apply runs the plan and apply jobs using the `dev` environment.
+- `app-deploy.yml` runs Python tests and a Docker build on pull requests. A push to `main` or manual run deploys the commit-SHA image to EKS using the `dev` environment.
+- `dev-destroy.yml` is a separate manually triggered, confirmation-gated destroy workflow.
+
+Application deployment reads ECR and EKS outputs from Terraform state rather than provisioning infrastructure. This prevents an application-only change from implicitly modifying infrastructure.
 
 The first run can take several minutes while EKS and its node group are created.
+
+### Dev environment assessment
+
+The current configuration is a good starter best practice for a single development environment: GitHub Actions environment scoping, OIDC without stored AWS keys, separate plan and apply roles, PR validation, remote Terraform state locking, immutable commit-SHA images, and separate infrastructure/application workflows.
+
+For a production-grade setup, also add branch protection with required status checks and reviews, least-privilege AWS policies, action SHA pinning, environment-specific state and credentials, change approvals for apply/deploy, and a policy for coordinating infrastructure and application releases. For dev, automatic apply/deploy may remain appropriate if the environment is explicitly protected and disposable.
 
 ## 7. Verify
 
