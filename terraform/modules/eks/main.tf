@@ -1,7 +1,7 @@
 
-# data "aws_subnet" "first_private" {
-#   id = var.private_subnet_ids[0]
-# }
+data "aws_subnet" "first_private" {
+  id = var.private_subnet_ids[0]
+}
 
 # module "eks" {
 #   source  = "terraform-aws-modules/eks/aws"
@@ -72,6 +72,10 @@ module "eks" {
 
   vpc_id     = module.vpc.vpc_id
   subnet_ids = module.vpc.private_subnets
+
+  #   # Networking
+#   vpc_id     = data.aws_subnet.first_private.vpc_id
+#   subnet_ids = var.private_subnet_ids
 
   create_security_group      = false
   create_node_security_group = false
