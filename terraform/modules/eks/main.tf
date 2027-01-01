@@ -13,8 +13,24 @@ module "eks" {
   # Restrict public API access to trusted IPs in production
   # endpoint_public_access_cidrs = var.endpoint_public_access_cidrs
 
-  enable_cluster_creator_admin_permissions = true
+  enable_cluster_creator_admin_permissions = false
   enable_irsa                              = true
+
+  access_entries = {
+    github_actions_apply = {
+      principal_arn = var.eks_admin_role_arn
+
+      policy_associations = {
+        admin = {
+          policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+
+          access_scope = {
+            type = "cluster"
+          }
+        }
+      }
+    }
+  }
 
   # Networking
   vpc_id     = var.vpc_id

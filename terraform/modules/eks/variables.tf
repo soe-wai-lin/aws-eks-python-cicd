@@ -7,3 +7,4 @@ variable "node_instance_type" { type = string }
 variable "desired_size" { type = number }
 variable "min_size" { type = number }
 variable "max_size" { type = number }
+variable "eks_admin_role_arn" { type = string }

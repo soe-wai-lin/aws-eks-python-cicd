@@ -10,3 +10,4 @@ node_instance_type = "t3.small"
 node_desired_size  = 2
 node_min_size      = 2
 node_max_size      = 4
+eks_admin_role_arn = "arn:aws:iam::191159496864:role/aws-eks-python-cicd-dev-apply"
