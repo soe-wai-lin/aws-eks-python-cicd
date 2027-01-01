@@ -17,20 +17,21 @@ module "eks" {
   enable_irsa                              = true
 
   access_entries = {
-    github_actions_apply = {
-      principal_arn = var.eks_admin_role_arn
+  for idx, arn in var.eks_admin_role_arns :
+  "eks-admin-${idx}" => {
+    principal_arn = arn
 
-      policy_associations = {
-        admin = {
-          policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+    policy_associations = {
+      admin = {
+        policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
-          access_scope = {
-            type = "cluster"
-          }
+        access_scope = {
+          type = "cluster"
         }
       }
     }
   }
+}
 
   # Networking
   vpc_id     = var.vpc_id
