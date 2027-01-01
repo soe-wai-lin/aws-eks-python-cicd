@@ -8,9 +8,12 @@ Python → Docker → GitHub Actions → Amazon ECR → Terraform → Amazon EKS
 ```text
 project-root/
 ├── .github/workflows/
-│   ├── app-deploy.yml
-│   ├── infrastructure.yml
-│   └── dev-destroy.yml
+│   ├── dev-app-deploy.yml
+│   ├── dev-infrastructure.yml
+│   ├── dev-destroy.yml
+│   ├── prod-app-deploy.yml
+│   ├── prod-infrastructure.yml
+│   └── prod-destroy.yml
 ├── app/
 │   ├── src/main.py
 │   ├── tests/test_app.py
@@ -29,7 +32,6 @@ project-root/
 │   │   └── ecr/
 │   └── environments/
 │       ├── dev/
-│       ├── staging/
 │       └── prod/
 ├── Dockerfile
 ├── .dockerignore
@@ -81,30 +83,31 @@ If your AWS account already has the GitHub OIDC provider, import or reuse it ins
 
 ## 5. Configure GitHub Actions environment settings
 
-Create a GitHub Environment named `dev` under **Settings → Environments**.
-For the `dev` environment, configure:
+Create GitHub Environments named `dev` and `prod` under **Settings → Environments**.
+For each environment, configure:
 
 Environment variables:
 - `AWS_REGION` = `ap-southeast-1`
-- `AWS_ROLE_ARN_PLAN` = ARN of the dev Terraform plan role
-- `AWS_ROLE_ARN_APPLY` = ARN of the dev Terraform apply role
+- `AWS_ROLE_ARN_PLAN` = ARN of the environment Terraform plan role
+- `AWS_ROLE_ARN_APPLY` = ARN of the environment Terraform apply role
 
 Environment secrets:
-- `TF_STATE_BUCKET` = name of the existing S3 bucket that stores dev Terraform state
+- `TF_STATE_BUCKET` = name of the S3 bucket that stores environment Terraform state
 
-For environment-specific deployments, repeat these settings with separate environment names and separate AWS accounts or resource prefixes for staging and production.
+Use separate AWS accounts or isolated AWS resource prefixes and separate state keys for dev and prod.
 
-Configure required reviewers or branch restrictions on `dev` as appropriate. The plan role and apply role must both trust GitHub Actions through OIDC and allow the workflow's repository/environment subject:
+Configure required reviewers or branch restrictions for `dev` and `prod` as appropriate. The plan role and apply role must both trust GitHub Actions through OIDC and allow the workflow's repository/environment subject. For example:
 
 ```text
 repo:soe-wai-lin/aws-eks-python-cicd:environment:dev
+repo:soe-wai-lin/aws-eks-python-cicd:environment:prod
 ```
 
 No AWS access key or secret key is stored in GitHub. The workflow receives short-lived AWS credentials through OIDC.
 
 ## 6. Deploy
 
-Review `terraform/environments/dev/terraform.tfvars`, then push Terraform or application changes to `main`:
+Review `terraform/environments/dev/terraform.tfvars` and `terraform/environments/prod/terraform.tfvars`, then push Terraform or application changes to `main`:
 
 ```bash
 git add .
@@ -114,11 +117,13 @@ git push origin main
 
 The workflows are intentionally separate:
 
-- `infrastructure.yml` validates and plans Terraform on pull requests. A push to `main` or a manual apply runs the plan and apply jobs using the `dev` environment.
-- `app-deploy.yml` runs Python tests and a Docker build on pull requests. A push to `main` or manual run deploys the commit-SHA image to EKS using the `dev` environment.
-- `dev-destroy.yml` is a separate manually triggered, confirmation-gated destroy workflow.
+- `dev-infrastructure.yml` and `prod-infrastructure.yml` validate and plan Terraform on pull requests. A push to `main` or a manual apply runs plan/apply using the matching environment.
+- `dev-app-deploy.yml` and `prod-app-deploy.yml` run Python tests and a Docker build on pull requests. A push to `main` or manual run deploys the commit-SHA image to EKS using the matching environment.
+- `dev-destroy.yml` and `prod-destroy.yml` are separate manually triggered, confirmation-gated destroy workflows.
 
 Application deployment reads ECR and EKS outputs from Terraform state rather than provisioning infrastructure. This prevents an application-only change from implicitly modifying infrastructure.
+
+The prod Terraform configuration uses the same structure as dev, with `t3.medium` worker nodes and an independent `prod` state key and environment.
 
 The first run can take several minutes while EKS and its node group are created.
 

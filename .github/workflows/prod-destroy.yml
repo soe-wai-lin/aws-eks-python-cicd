@@ -1,0 +1,79 @@
+name: Terraform Destroy - Prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type DESTROY-PROD to confirm infrastructure destruction'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-api-prod
+  cancel-in-progress: false
+
+jobs:
+  terraform-destroy:
+    name: Destroy Prod Infrastructure
+    runs-on: ubuntu-latest
+    environment: prod
+
+    permissions:
+      id-token: write
+      contents: read
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_DIR: terraform/environments/prod
+
+    steps:
+      - name: Validate confirmation
+        if: ${{ inputs.confirmation != 'DESTROY-PROD' }}
+        run: |
+          echo "Invalid confirmation. Expected DESTROY-PROD."
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_APPLY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init \
+            -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=aws-eks-python-cicd/prod/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Check Terraform state
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform state list
+
+      - name: Terraform destroy
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform destroy \
+            -auto-approve \
+            -var-file="terraform.tfvars"
