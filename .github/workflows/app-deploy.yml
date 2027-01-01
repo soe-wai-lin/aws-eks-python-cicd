@@ -126,8 +126,8 @@ jobs:
           kubectl apply -n python-api -f k8s/configmap.yaml
           kubectl apply -n python-api -f k8s/deployment.yaml
           kubectl apply -n python-api -f k8s/service.yaml
-          kubectl apply -n python-api -f k8s/ingressclass.yaml
-          kubectl apply -n python-api -f k8s/ingress.yaml
+          # kubectl apply -n python-api -f k8s/ingressclass.yaml
+          # kubectl apply -n python-api -f k8s/ingress.yaml
 
           kubectl set image deployment/python-api \
             python-api="${ECR_REPOSITORY_URL}:${GITHUB_SHA}" \
