@@ -63,23 +63,6 @@ jobs:
       - name: Terraform format
         run: terraform fmt -check -recursive
 
-      # - name: Validate Terraform backend bucket
-      #   env:
-      #     TF_STATE_BUCKET: ${{ secrets.DEV_TF_STATE_BUCKET }}
-      #   run: |
-      #    if [ -z "$TF_STATE_BUCKET" ]; then
-      #      echo "::error::DEV_TF_STATE_BUCKET is empty"
-      #    exit 1
-      #    fi
-
-      #    if [ "$TF_STATE_BUCKET" != "$(printf '%s' "$TF_STATE_BUCKET" | xargs)" ]; then
-      #      echo "::error::Bucket name contains leading or trailing whitespace"
-      #    exit 1
-      #    fi
-
-      #    echo "Bucket configuration is valid."
-      #    echo "Bucket length: ${#TF_STATE_BUCKET}"
-
       - name: Terraform init
         working-directory: ${{ env.TF_DIR }}
         run: terraform init -backend-config="bucket=${{ secrets.DEV_TF_STATE_BUCKET }}" -backend-config="key=${{ env.TF_STATE_KEY }}" -backend-config="region=${{ env.AWS_REGION }}" -backend-config="encrypt=true" -backend-config="use_lockfile=true"
