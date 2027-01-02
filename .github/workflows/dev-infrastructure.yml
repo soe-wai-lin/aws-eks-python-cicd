@@ -65,7 +65,7 @@ jobs:
 
       - name: Terraform init
         working-directory: ${{ env.TF_DIR }}
-        run: terraform init -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" -backend-config="key=${{ env.TF_STATE_KEY }}" -backend-config="region=${{ env.AWS_REGION }}" -backend-config="encrypt=true" -backend-config="use_lockfile=true"
+        run: terraform init -backend-config="bucket=${{ secrets.DEV_TF_STATE_BUCKET }}" -backend-config="key=${{ env.TF_STATE_KEY }}" -backend-config="region=${{ env.AWS_REGION }}" -backend-config="encrypt=true" -backend-config="use_lockfile=true"
 
       - name: Terraform validate
         working-directory: ${{ env.TF_DIR }}
