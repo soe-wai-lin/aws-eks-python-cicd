@@ -137,11 +137,11 @@ jobs:
           
           # Build manifests, update the image digest and apply
           kubectl kustomize k8s/overlays/dev |
-            kubectl set image -f - \
+            kubectl set image --local=true -f - \
               python-api="${ECR_REPOSITORY_URL}@${{ steps.image.outputs.digest }}" |
             kubectl apply -f -
 
-              
+
           # Verify rollout
           kubectl rollout status deployment/python-api \
             -n python-api \
