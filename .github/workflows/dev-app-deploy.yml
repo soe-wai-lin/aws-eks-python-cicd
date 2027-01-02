@@ -141,7 +141,6 @@ jobs:
               python-api="${ECR_REPOSITORY_URL}@${{ steps.image.outputs.digest }}" |
             kubectl apply -f -
 
-              
           # Verify rollout
           kubectl rollout status deployment/python-api \
             -n python-api \
