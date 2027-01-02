@@ -1,21 +1,39 @@
-# GitHub Actions IAM setup
+# GitHub Actions IAM roles and policies
 
-Create the following four roles per environment:
+Create these roles per environment:
 
 ```text
 aws-eks-python-cicd-dev-plan
 aws-eks-python-cicd-dev-apply
 aws-eks-python-cicd-dev-ecr-push
 aws-eks-python-cicd-dev-deploy
+
 aws-eks-python-cicd-prod-plan
 aws-eks-python-cicd-prod-apply
 aws-eks-python-cicd-prod-ecr-push
 aws-eks-python-cicd-prod-deploy
 ```
 
-The following is a sample trust policy format. Replace `ACCOUNT_ID`,
-`REPOSITORY_OWNER`, `REPOSITORY_NAME`, `REPOSITORY_OWNER_ID`,
-`REPOSITORY_ID` and `environment` with your own values:
+Replace all placeholders with account-specific values:
+
+- `ACCOUNT_ID`
+- `REGION`
+- `DEV_STATE_BUCKET`
+- `PROD_STATE_BUCKET`
+- `REPOSITORY_OWNER`
+- `REPOSITORY_OWNER_ID`
+- `REPOSITORY_NAME`
+- `REPOSITORY_ID`
+
+## GitHub OIDC trust policy
+
+The repository OIDC subject includes GitHub numeric owner and repository IDs:
+
+```text
+repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:ENVIRONMENT
+```
+
+Use this trust policy for every role in the matching environment:
 
 ```json
 {
@@ -38,110 +56,31 @@ The following is a sample trust policy format. Replace `ACCOUNT_ID`,
 }
 ```
 
-For production roles, use the same policy with
-`environment:prod` in `token.actions.githubusercontent.com:sub`.
-
-The repository OIDC subject format includes GitHub numeric owner and
-repository IDs:
+For production, change only the subject environment:
 
 ```text
-repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:dev
+repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:prod
 ```
 
-Find these values from GitHub's repository metadata/API or the OIDC claim
-shown by GitHub Actions. Do not omit `@OWNER_ID` or `@REPOSITORY_ID`.
+Do not use the generic `repo:OWNER/REPOSITORY:environment:ENVIRONMENT` subject
+unless that exact subject is the one produced by your GitHub Actions OIDC
+token.
 
-The existing AWS roles use the numeric repository subject format. The generic
-`repo:OWNER/REPOSITORY:environment:ENVIRONMENT` subject is not the format used
-by the currently configured roles.
+## Dev roles: verified reference policies
 
-## Observed role and policy corrections
+The Dev policies below are the working reference. Prod policies should follow
+the same structure, changing environment-specific values and adding the
+cross-repository ECR read/write requirements for promotion.
 
-The following issues were found in the existing AWS IAM configuration:
+### Dev plan role
 
-1. `aws-eks-python-cicd-prod-plan`
-   - trailing spaces exist in the S3 ARNs;
-   - the state object points to the Dev state key;
-   - use the Prod bucket and
-     `aws-eks-python-cicd/prod/terraform.tfstate`.
+Role:
 
-2. `aws-eks-python-cicd-prod-apply`
-   - no attached or inline permissions are present;
-   - attach the Prod apply policy described below.
-
-3. `aws-eks-python-cicd-prod-ecr-push`
-   - grants access only to `python-api-dev`;
-   - add read access to `python-api-dev` and write access to
-     `python-api-prod`.
-
-4. `aws-eks-python-cicd-prod-deploy`
-   - ECR ARNs contain malformed region `ap-southeast`;
-   - replace them with `ap-southeast-1`.
-
-The Dev and Prod role trust policies must match their respective GitHub
-Environment OIDC subjects. No role should receive static AWS access keys.
-
-## Exact Prod plan policy
-
-Use a managed or inline policy with no trailing spaces:
-
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Sid": "TerraformState",
-            "Effect": "Allow",
-            "Action": [
-                "s3:GetObject",
-                "s3:ListBucket"
-            ],
-            "Resource": [
-                "arn:aws:s3:::PROD_STATE_BUCKET",
-                "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate"
-            ]
-        },
-        {
-            "Sid": "TerraformLockRead",
-            "Effect": "Allow",
-            "Action": [
-                "s3:GetObject",
-                "s3:PutObject",
-                "s3:DeleteObject"
-            ],
-            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate.tflock"
-        },
-        {
-            "Sid": "TerraformPlanRead",
-            "Effect": "Allow",
-            "Action": [
-                "ec2:Describe*",
-                "ecr:Describe*",
-                "ecr:GetAuthorizationToken",
-                "ecr:GetLifecyclePolicy",
-                "ecr:ListImages",
-                "ecr:ListTagsForResource",
-                "eks:Describe*",
-                "eks:List*",
-                "iam:Get*",
-                "iam:List*",
-                "kms:Describe*",
-                "kms:Get*",
-                "kms:List*",
-                "logs:Describe*",
-                "logs:List*",
-                "sts:GetCallerIdentity",
-                "tag:GetResources"
-            ],
-            "Resource": "*"
-        }
-    ]
-}
+```text
+aws-eks-python-cicd-dev-plan
 ```
 
-## Exact Prod apply state policy
-
-The Prod apply role must read/write the Prod state object and lock:
+Policy:
 
 ```json
 {
@@ -151,7 +90,72 @@ The Prod apply role must read/write the Prod state object and lock:
             "Sid": "TerraformStateBucketList",
             "Effect": "Allow",
             "Action": "s3:ListBucket",
-            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET"
+            "Resource": "arn:aws:s3:::DEV_STATE_BUCKET"
+        },
+        {
+            "Sid": "TerraformStateRead",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::DEV_STATE_BUCKET/aws-eks-python-cicd/dev/terraform.tfstate"
+        },
+        {
+            "Sid": "TerraformLockManagement",
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject"
+            ],
+            "Resource": "arn:aws:s3:::DEV_STATE_BUCKET/aws-eks-python-cicd/dev/terraform.tfstate.tflock"
+        },
+        {
+            "Sid": "TerraformPlanRead",
+            "Effect": "Allow",
+            "Action": [
+                "ec2:Describe*",
+                "ecr:Describe*",
+                "ecr:GetAuthorizationToken",
+                "ecr:ListTagsForResource",
+                "ecr:GetLifecyclePolicy",
+                "ecr:ListImages",
+                "eks:Describe*",
+                "eks:List*",
+                "iam:Get*",
+                "iam:List*",
+                "logs:Describe*",
+                "logs:List*",
+                "kms:Describe*",
+                "kms:Get*",
+                "kms:List*",
+                "ssm:GetParameter",
+                "sts:GetCallerIdentity",
+                "tag:GetResources"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+```
+
+### Dev apply role
+
+Role:
+
+```text
+aws-eks-python-cicd-dev-apply
+```
+
+Policy:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "TerraformStateBucketList",
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::DEV_STATE_BUCKET"
         },
         {
             "Sid": "TerraformStateFile",
@@ -161,7 +165,7 @@ The Prod apply role must read/write the Prod state object and lock:
                 "s3:PutObject",
                 "s3:DeleteObject"
             ],
-            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate"
+            "Resource": "arn:aws:s3:::DEV_STATE_BUCKET/aws-eks-python-cicd/dev/terraform.tfstate"
         },
         {
             "Sid": "TerraformStateLock",
@@ -171,20 +175,185 @@ The Prod apply role must read/write the Prod state object and lock:
                 "s3:PutObject",
                 "s3:DeleteObject"
             ],
-            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate.tflock"
+            "Resource": "arn:aws:s3:::DEV_STATE_BUCKET/aws-eks-python-cicd/dev/terraform.tfstate.tflock"
+        },
+        {
+            "Sid": "TerraformResourceManagement",
+            "Effect": "Allow",
+            "Action": [
+                "ec2:*",
+                "ecr:*",
+                "eks:*",
+                "iam:AddRoleToInstanceProfile",
+                "iam:AttachRolePolicy",
+                "iam:CreateInstanceProfile",
+                "iam:CreatePolicy",
+                "iam:CreateRole",
+                "iam:DeleteInstanceProfile",
+                "iam:DeletePolicy",
+                "iam:DeletePolicyVersion",
+                "iam:DeleteRole",
+                "iam:DetachRolePolicy",
+                "iam:Get*",
+                "iam:List*",
+                "iam:PassRole",
+                "iam:PutRolePolicy",
+                "iam:RemoveRoleFromInstanceProfile",
+                "iam:Tag*",
+                "iam:Untag*",
+                "iam:UpdateAssumeRolePolicy",
+                "iam:UpdateRole",
+                "kms:*",
+                "logs:*",
+                "ssm:GetParameter",
+                "sts:GetCallerIdentity",
+                "tag:*"
+            ],
+            "Resource": "*"
+        },
+        {
+            "Sid": "ManageEKSOpenIDConnectProvider",
+            "Effect": "Allow",
+            "Action": [
+                "iam:CreateOpenIDConnectProvider",
+                "iam:DeleteOpenIDConnectProvider",
+                "iam:GetOpenIDConnectProvider",
+                "iam:TagOpenIDConnectProvider",
+                "iam:UntagOpenIDConnectProvider",
+                "iam:UpdateOpenIDConnectProviderThumbprint",
+                "iam:AddClientIDToOpenIDConnectProvider",
+                "iam:RemoveClientIDFromOpenIDConnectProvider"
+            ],
+            "Resource": "arn:aws:iam::ACCOUNT_ID:oidc-provider/oidc.eks.REGION.amazonaws.com/id/*"
         }
     ]
 }
 ```
 
-Attach additional resource-management permissions for the Prod VPC, EKS,
-ECR, IAM roles, CloudWatch Logs and OIDC provider resources. Scope them to the
-Prod account, region and resource prefixes. Do not attach
-`AdministratorAccess`.
+### Dev ECR push role
 
-## Exact Prod ECR promotion policy
+Role:
 
-The `aws-eks-python-cicd-prod-ecr-push` role must have:
+```text
+aws-eks-python-cicd-dev-ecr-push
+```
+
+Policy:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": "ecr:GetAuthorizationToken",
+            "Resource": "*"
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:CompleteLayerUpload",
+                "ecr:GetDownloadUrlForLayer",
+                "ecr:InitiateLayerUpload",
+                "ecr:PutImage",
+                "ecr:UploadLayerPart"
+            ],
+            "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-dev"
+        }
+    ]
+}
+```
+
+### Dev EKS deploy role
+
+Role:
+
+```text
+aws-eks-python-cicd-dev-deploy
+```
+
+Policy:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ECRAuthorization",
+            "Effect": "Allow",
+            "Action": "ecr:GetAuthorizationToken",
+            "Resource": "*"
+        },
+        {
+            "Sid": "ECRDevPullPush",
+            "Effect": "Allow",
+            "Action": [
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:GetDownloadUrlForLayer",
+                "ecr:CompleteLayerUpload",
+                "ecr:InitiateLayerUpload",
+                "ecr:PutImage",
+                "ecr:UploadLayerPart"
+            ],
+            "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-dev"
+        },
+        {
+            "Sid": "EKSDescribeDevCluster",
+            "Effect": "Allow",
+            "Action": [
+                "eks:DescribeCluster"
+            ],
+            "Resource": "arn:aws:eks:REGION:ACCOUNT_ID:cluster/python-api-dev"
+        }
+    ]
+}
+```
+
+The Dev deploy role also needs an EKS access entry with
+`AmazonEKSEditPolicy` at namespace scope `python-api`. It must not receive
+`AmazonEKSClusterAdminPolicy`.
+
+## Prod roles: Dev policy structure with Prod substitutions
+
+Prod uses the same role structure and policy shape as Dev:
+
+```text
+aws-eks-python-cicd-prod-plan
+aws-eks-python-cicd-prod-apply
+aws-eks-python-cicd-prod-ecr-push
+aws-eks-python-cicd-prod-deploy
+```
+
+For the Prod plan and apply roles, make these substitutions in the matching
+Dev policy:
+
+```text
+DEV_STATE_BUCKET -> PROD_STATE_BUCKET
+dev/terraform.tfstate -> prod/terraform.tfstate
+dev/terraform.tfstate.tflock -> prod/terraform.tfstate.tflock
+environment:dev -> environment:prod
+```
+
+The Prod plan policy is therefore the Dev plan policy with:
+
+- `DEV_STATE_BUCKET` replaced by `PROD_STATE_BUCKET`;
+- `dev/terraform.tfstate` replaced by `prod/terraform.tfstate`;
+- the lock key replaced with the Prod lock key.
+
+The Prod apply policy is therefore the Dev apply policy with:
+
+- `DEV_STATE_BUCKET` replaced by `PROD_STATE_BUCKET`;
+- `dev/terraform.tfstate` replaced by `prod/terraform.tfstate`;
+- the lock key replaced with the Prod lock key;
+- environment-specific resource names/prefixes replaced with Prod names.
+
+### Prod ECR push/promotion role
+
+The Prod ECR role is not the Dev policy unchanged. It must read the Dev image
+and write the Prod image:
 
 ```json
 {
@@ -204,7 +373,7 @@ The `aws-eks-python-cicd-prod-ecr-push` role must have:
                 "ecr:BatchGetImage",
                 "ecr:GetDownloadUrlForLayer"
             ],
-            "Resource": "arn:aws:ecr:ap-southeast-1:ACCOUNT_ID:repository/python-api-dev"
+            "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-dev"
         },
         {
             "Sid": "WriteProdImage",
@@ -217,36 +386,53 @@ The `aws-eks-python-cicd-prod-ecr-push` role must have:
                 "ecr:PutImage",
                 "ecr:UploadLayerPart"
             ],
-            "Resource": "arn:aws:ecr:ap-southeast-1:ACCOUNT_ID:repository/python-api-prod"
+            "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-prod"
         }
     ]
 }
 ```
 
-## Exact Prod EKS deploy policy
+### Prod EKS deploy role
 
-The `aws-eks-python-cicd-prod-deploy` role needs EKS cluster description:
+The Prod deploy role follows the Dev deploy policy shape:
 
 ```json
 {
     "Version": "2012-10-17",
     "Statement": [
         {
+            "Sid": "ECRAuthorization",
+            "Effect": "Allow",
+            "Action": "ecr:GetAuthorizationToken",
+            "Resource": "*"
+        },
+        {
+            "Sid": "ECRProdPull",
+            "Effect": "Allow",
+            "Action": [
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:GetDownloadUrlForLayer"
+            ],
+            "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-prod"
+        },
+        {
             "Sid": "EKSDescribeProdCluster",
             "Effect": "Allow",
             "Action": "eks:DescribeCluster",
-            "Resource": "arn:aws:eks:ap-southeast-1:ACCOUNT_ID:cluster/python-api-prod"
+            "Resource": "arn:aws:eks:REGION:ACCOUNT_ID:cluster/python-api-prod"
         }
     ]
 }
 ```
 
-The corresponding EKS access entry must grant
-`AmazonEKSEditPolicy` at namespace scope `python-api`. It must not grant
+The Prod deploy role needs an EKS access entry with
+`AmazonEKSEditPolicy` at namespace scope `python-api`. It must not receive
 `AmazonEKSClusterAdminPolicy`.
 
-The plan, apply, ECR push and deploy role names are environment variables in
-GitHub:
+## GitHub Environment variables
+
+The workflows expect these environment variables:
 
 ```text
 AWS_ROLE_ARN_PLAN
@@ -255,218 +441,7 @@ AWS_ROLE_ARN_ECR_PUSH
 AWS_ROLE_ARN_EKS_DEPLOY
 ```
 
-Prod promotion also requires `DEV_TF_STATE_BUCKET` in the prod environment.
+Prod promotion also requires `DEV_TF_STATE_BUCKET` in the Prod Environment
+because the workflow reads Dev Terraform outputs.
 
-## Terraform plan role
-
-Attach the following actions to the plan role. State access must point to the
-environment bucket and key; read-only AWS resource APIs are required for
-Terraform refresh/plan.
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "TerraformState",
-      "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:ListBucket"
-      ],
-      "Resource": [
-        "arn:aws:s3:::STATE_BUCKET",
-        "arn:aws:s3:::STATE_BUCKET/aws-eks-python-cicd/ENVIRONMENT/terraform.tfstate"
-      ]
-    },
-    {
-      "Sid": "TerraformPlanRead",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:Describe*",
-        "ecr:Describe*",
-        "ecr:GetAuthorizationToken",
-        "ecr:ListTagsForResource",
-        "eks:Describe*",
-        "eks:List*",
-        "iam:Get*",
-        "iam:List*",
-        "logs:Describe*",
-        "logs:List*",
-        "kms:Describe*",
-        "kms:Get*",
-        "kms:List*",
-        "sts:GetCallerIdentity",
-        "tag:GetResources"
-      ],
-      "Resource": "*"
-    }
-  ]
-}
-```
-
-## Terraform apply role
-
-Use a custom policy containing only the actions needed for this repository.
-Resource ARNs should be narrowed to the environment account, region and
-resource prefixes. A practical baseline is:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "TerraformState",
-      "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:PutObject",
-        "s3:DeleteObject",
-        "s3:ListBucket"
-      ],
-      "Resource": [
-        "arn:aws:s3:::STATE_BUCKET",
-        "arn:aws:s3:::STATE_BUCKET/aws-eks-python-cicd/ENVIRONMENT/terraform.tfstate",
-        "arn:aws:s3:::STATE_BUCKET/aws-eks-python-cicd/ENVIRONMENT/terraform.tfstate.tflock"
-      ]
-    },
-    {
-      "Sid": "TerraformResourceManagement",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:*",
-        "ecr:*",
-        "eks:*",
-        "iam:AddRoleToInstanceProfile",
-        "iam:AttachRolePolicy",
-        "iam:CreateInstanceProfile",
-        "iam:CreatePolicy",
-        "iam:CreateRole",
-        "iam:DeleteInstanceProfile",
-        "iam:DeletePolicy",
-        "iam:DeletePolicyVersion",
-        "iam:DeleteRole",
-        "iam:DetachRolePolicy",
-        "iam:Get*",
-        "iam:List*",
-        "iam:PassRole",
-        "iam:PutRolePolicy",
-        "iam:RemoveRoleFromInstanceProfile",
-        "iam:Tag*",
-        "iam:Untag*",
-        "iam:UpdateAssumeRolePolicy",
-        "iam:UpdateRole",
-        "kms:*",
-        "logs:*",
-        "sts:GetCallerIdentity",
-        "tag:*"
-      ],
-      "Resource": "*"
-    }
-  ]
-}
-```
-
-This policy is intentionally explicit for the Terraform resources used by the
-repository, but `Resource: "*"` remains on APIs that do not support narrow
-resource ARNs. Further constrain actions and resources for production.
-
-## ECR push role
-
-Dev:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "ecr:GetAuthorizationToken",
-      "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ecr:BatchCheckLayerAvailability",
-        "ecr:BatchGetImage",
-        "ecr:CompleteLayerUpload",
-        "ecr:GetDownloadUrlForLayer",
-        "ecr:InitiateLayerUpload",
-        "ecr:PutImage",
-        "ecr:UploadLayerPart"
-      ],
-      "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-dev"
-    }
-  ]
-}
-```
-
-Prod promotion requires read access to `python-api-dev` and write access to
-`python-api-prod`:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "ecr:GetAuthorizationToken",
-      "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ecr:BatchCheckLayerAvailability",
-        "ecr:BatchGetImage",
-        "ecr:GetDownloadUrlForLayer"
-      ],
-      "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-dev"
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ecr:BatchCheckLayerAvailability",
-        "ecr:BatchGetImage",
-        "ecr:CompleteLayerUpload",
-        "ecr:GetDownloadUrlForLayer",
-        "ecr:InitiateLayerUpload",
-        "ecr:PutImage",
-        "ecr:UploadLayerPart"
-      ],
-      "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/python-api-prod"
-    }
-  ]
-}
-```
-
-## EKS deploy role
-
-The deploy role receives namespace-scoped `AmazonEKSEditPolicy` through an
-Terraform access entry. Its AWS IAM policy only needs EKS discovery and
-credential generation:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "eks:DescribeCluster",
-        "sts:GetCallerIdentity"
-      ],
-      "Resource": "arn:aws:eks:REGION:ACCOUNT_ID:cluster/python-api-ENVIRONMENT"
-    }
-  ]
-}
-```
-
-The Terraform access entry must use the deploy role ARN with:
-
-```text
-policy: AmazonEKSEditPolicy
-scope: namespace
-namespace: python-api
-```
-
-The deploy role must not receive `AmazonEKSClusterAdminPolicy`.
+Do not attach AdministratorAccess or static AWS keys to these roles.
