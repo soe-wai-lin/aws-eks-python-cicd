@@ -122,6 +122,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN_EKS_DEPLOY_DEV }}
           aws-region: ${{ env.AWS_REGION }}
+          
 
       - name: Configure kubectl
         run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
