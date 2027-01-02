@@ -150,9 +150,11 @@ aws-eks-python-cicd-prod-ecr-push
 aws-eks-python-cicd-prod-deploy
 ```
 
-Each role trust policy must use the GitHub OIDC subject format. This is a
-sample; replace `ACCOUNT_ID`, `REPOSITORY_OWNER`, `REPOSITORY_OWNER_ID`,
-`REPOSITORY_NAME`, `REPOSITORY_ID` and the environment:
+The existing AWS roles use GitHub's numeric repository OIDC subject format.
+The generic `repo:OWNER/REPOSITORY:environment:ENVIRONMENT` subject is not
+the format used by the currently configured roles. Replace the placeholders
+below with the actual GitHub owner, owner ID, repository name, repository ID,
+AWS account ID and environment:
 
 ```json
 {
@@ -186,7 +188,25 @@ The repository subject includes GitHub numeric owner and repository IDs:
 repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:ENVIRONMENT
 ```
 
-The workflow never uses static AWS access keys.
+The existing Dev roles were observed with environment-specific subjects:
+
+```text
+aws-eks-python-cicd-dev-plan
+aws-eks-python-cicd-dev-apply
+aws-eks-python-cicd-dev-ecr-push
+aws-eks-python-cicd-dev-deploy
+```
+
+The existing Prod roles were observed with `environment:prod` subjects:
+
+```text
+aws-eks-python-cicd-prod-plan
+aws-eks-python-cicd-prod-apply
+aws-eks-python-cicd-prod-ecr-push
+aws-eks-python-cicd-prod-deploy
+```
+
+The workflows never use static AWS access keys.
 
 Role responsibilities:
 
@@ -196,6 +216,199 @@ Role responsibilities:
 - EKS deploy: `eks:DescribeCluster` plus namespace-scoped Kubernetes access.
 
 The Plan, ECR Push and EKS Deploy roles do not receive
+`AmazonEKSClusterAdminPolicy`.
+
+### Observed policy corrections required
+
+The following AWS IAM defects were found in the existing role configuration:
+
+1. `aws-eks-python-cicd-prod-plan` has trailing spaces in the S3 ARNs and
+   references the Dev state key. It must use the Prod bucket and:
+
+   ```text
+   arn:aws:s3:::PROD_STATE_BUCKET
+   arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate
+   arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate.tflock
+   ```
+
+2. `aws-eks-python-cicd-prod-apply` has no attached or inline permissions.
+   Attach the Prod apply policy described below.
+
+3. `aws-eks-python-cicd-prod-ecr-push` grants access only to `python-api-dev`.
+   Prod promotion needs read access to `python-api-dev` and write access to
+   `python-api-prod`.
+
+4. `aws-eks-python-cicd-prod-deploy` contains malformed ECR region ARNs
+   (`ap-southeast` instead of `ap-southeast-1`). Correct the region and verify
+   it has the expected Prod ECR repository permissions.
+
+5. The Dev plan/apply/ECR/deploy role trust subjects must exactly match the
+   GitHub Environment OIDC claim. The Prod roles must use
+   `environment:prod`.
+
+### Exact Prod plan policy
+
+Use a managed or inline policy with no trailing spaces:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "TerraformState",
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:ListBucket"
+            ],
+            "Resource": [
+                "arn:aws:s3:::PROD_STATE_BUCKET",
+                "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate"
+            ]
+        },
+        {
+            "Sid": "TerraformLockRead",
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject"
+            ],
+            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate.tflock"
+        },
+        {
+            "Sid": "TerraformPlanRead",
+            "Effect": "Allow",
+            "Action": [
+                "ec2:Describe*",
+                "ecr:Describe*",
+                "ecr:GetAuthorizationToken",
+                "ecr:GetLifecyclePolicy",
+                "ecr:ListImages",
+                "ecr:ListTagsForResource",
+                "eks:Describe*",
+                "eks:List*",
+                "iam:Get*",
+                "iam:List*",
+                "kms:Describe*",
+                "kms:Get*",
+                "kms:List*",
+                "logs:Describe*",
+                "logs:List*",
+                "sts:GetCallerIdentity",
+                "tag:GetResources"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+```
+
+### Exact Prod apply state permissions
+
+The Prod apply role must be able to read/write the Prod state object and lock:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "TerraformStateBucketList",
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET"
+        },
+        {
+            "Sid": "TerraformStateFile",
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject"
+            ],
+            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate"
+        },
+        {
+            "Sid": "TerraformStateLock",
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject"
+            ],
+            "Resource": "arn:aws:s3:::PROD_STATE_BUCKET/aws-eks-python-cicd/prod/terraform.tfstate.tflock"
+        }
+    ]
+}
+```
+
+Attach additional resource-management permissions for the Prod VPC, EKS,
+ECR, IAM roles, CloudWatch Logs and OIDC provider resources. They must be
+account/region/resource scoped for production. Do not attach
+`AdministratorAccess`.
+
+### Exact Prod ECR promotion policy
+
+The `aws-eks-python-cicd-prod-ecr-push` role must have:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ECRAuthorization",
+            "Effect": "Allow",
+            "Action": "ecr:GetAuthorizationToken",
+            "Resource": "*"
+        },
+        {
+            "Sid": "ReadDevImage",
+            "Effect": "Allow",
+            "Action": [
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:GetDownloadUrlForLayer"
+            ],
+            "Resource": "arn:aws:ecr:ap-southeast-1:ACCOUNT_ID:repository/python-api-dev"
+        },
+        {
+            "Sid": "WriteProdImage",
+            "Effect": "Allow",
+            "Action": [
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:CompleteLayerUpload",
+                "ecr:GetDownloadUrlForLayer",
+                "ecr:InitiateLayerUpload",
+                "ecr:PutImage",
+                "ecr:UploadLayerPart"
+            ],
+            "Resource": "arn:aws:ecr:ap-southeast-1:ACCOUNT_ID:repository/python-api-prod"
+        }
+    ]
+}
+```
+
+### Exact Prod EKS deploy policy
+
+The `aws-eks-python-cicd-prod-deploy` role needs EKS cluster description and
+the matching Kubernetes namespace access entry:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "EKSDescribeProdCluster",
+            "Effect": "Allow",
+            "Action": "eks:DescribeCluster",
+            "Resource": "arn:aws:eks:ap-southeast-1:ACCOUNT_ID:cluster/python-api-prod"
+        }
+    ]
+}
+```
+
+The EKS access entry for this role must use
+`AmazonEKSEditPolicy` with namespace scope `python-api`. It must not use
 `AmazonEKSClusterAdminPolicy`.
 
 ## EKS access entries
