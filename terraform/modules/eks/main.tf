@@ -39,17 +39,33 @@ module "eks" {
         principal_arn = arn
 
         policy_associations = {
-          namespace_edit = {
-            policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+          admin = {
+            policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
             access_scope = {
-              type       = "namespace"
-              namespaces = [var.application_namespace]
+              type = "cluster"
             }
           }
         }
       }
-    }
+    },
+    # {
+    #   for key, arn in var.eks_deploy_role_arns :
+    #   key => {
+    #     principal_arn = arn
+
+    #     policy_associations = {
+    #       namespace_edit = {
+    #         policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+
+    #         access_scope = {
+    #           type       = "namespace"
+    #           namespaces = [var.application_namespace]
+    #         }
+    #       }
+    #     }
+    #   }
+    # }
   )
 
   # Networking
