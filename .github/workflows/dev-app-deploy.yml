@@ -135,11 +135,14 @@ jobs:
           kubectl create namespace python-api \
             --dry-run=client -o yaml | kubectl apply -f -
           
-          # Build manifests, update the image digest and apply
-          kubectl kustomize k8s/overlays/dev |
-            kubectl set image --local=true -f - \
-              python-api="${ECR_REPOSITORY_URL}@${{ steps.image.outputs.digest }}" |
-            kubectl apply -f -
+          # Update the image reference in Kustomize
+          cd k8s/overlays/dev
+
+          kustomize edit set image \
+            python-api="${ECR_REPOSITORY_URL}@${{ steps.image.outputs.digest }}"
+
+          # Apply all Kubernetes resources
+          kubectl apply -k .
 
 
           # Verify rollout
