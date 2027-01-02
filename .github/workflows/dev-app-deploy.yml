@@ -122,17 +122,26 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN_EKS_DEPLOY_DEV }}
           aws-region: ${{ env.AWS_REGION }}
-          
+
 
       - name: Configure kubectl
         run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
 
       - name: Deploy Dev application
         run: |
+          set -euo pipefail
+
+          # Ensure the application namespace exists
+          kubectl create namespace python-api \
+            --dry-run=client -o yaml | kubectl apply -f -
+          
+          # Build manifests, update the image digest and apply
           kubectl kustomize k8s/overlays/dev |
             kubectl set image -f - \
               python-api="${ECR_REPOSITORY_URL}@${{ steps.image.outputs.digest }}" |
             kubectl apply -f -
+
+          # Verify rollout
           kubectl rollout status deployment/python-api \
             -n python-api \
             --timeout=5m
