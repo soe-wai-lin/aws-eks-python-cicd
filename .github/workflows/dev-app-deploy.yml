@@ -97,7 +97,7 @@ jobs:
       - name: Configure AWS ECR push credentials
         uses: aws-actions/configure-aws-credentials@ff717079ee2060e4bcee96c4779b553acc87447c
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN_ECR_PUSH }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_ECR_PUSH_DEV }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
@@ -120,7 +120,7 @@ jobs:
       - name: Configure AWS EKS deploy credentials
         uses: aws-actions/configure-aws-credentials@ff717079ee2060e4bcee96c4779b553acc87447c
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN_EKS_DEPLOY }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_EKS_DEPLOY_DEV }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Configure kubectl
