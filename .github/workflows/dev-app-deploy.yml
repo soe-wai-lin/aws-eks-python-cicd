@@ -144,6 +144,7 @@ jobs:
           # Apply all Kubernetes resources
           kubectl apply -k .
 
+          
           # Verify rollout
           kubectl rollout status deployment/python-api \
             -n python-api \
