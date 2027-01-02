@@ -13,14 +13,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: python-api-dev
+  group: python-api-dev-infra
   cancel-in-progress: false
 
 jobs:
   terraform-destroy:
     name: Destroy Dev Infrastructure
+    if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     environment: dev
+    timeout-minutes: 60
 
     permissions:
       id-token: write
@@ -40,10 +42,10 @@ jobs:
           exit 1
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@ff717079ee2060e4bcee96c4779b553acc87447c
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN_APPLY }}
           aws-region: ${{ env.AWS_REGION }}
@@ -52,7 +54,7 @@ jobs:
         run: aws sts get-caller-identity
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: "1.10.5"
 

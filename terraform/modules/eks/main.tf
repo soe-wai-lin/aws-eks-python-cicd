@@ -16,22 +16,41 @@ module "eks" {
   enable_cluster_creator_admin_permissions = false
   enable_irsa                              = true
 
-  access_entries = {
-    for idx, arn in var.eks_admin_role_arns :
-    "eks-admin-${idx}" => {
-      principal_arn = arn
+  access_entries = merge(
+    {
+      for key, arn in var.eks_admin_role_arns :
+      key => {
+        principal_arn = arn
 
-      policy_associations = {
-        admin = {
-          policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+        policy_associations = {
+          admin = {
+            policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
-          access_scope = {
-            type = "cluster"
+            access_scope = {
+              type = "cluster"
+            }
+          }
+        }
+      }
+    },
+    {
+      for key, arn in var.eks_deploy_role_arns :
+      key => {
+        principal_arn = arn
+
+        policy_associations = {
+          namespace_edit = {
+            policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+
+            access_scope = {
+              type       = "namespace"
+              namespaces = [var.application_namespace]
+            }
           }
         }
       }
     }
-  }
+  )
 
   # Networking
   vpc_id     = var.vpc_id
@@ -80,8 +99,9 @@ module "eks" {
   create_node_security_group = true
 
   tags = {
-    Project   = var.cluster_name
-    ManagedBy = "Terraform"
+    Project     = var.cluster_name
+    Environment = var.environment
+    ManagedBy   = "Terraform"
   }
 }
 

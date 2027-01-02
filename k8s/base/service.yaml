@@ -5,6 +5,8 @@ metadata:
   namespace: python-api
   labels:
     app: python-api
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
 spec:
   type: LoadBalancer
   selector:

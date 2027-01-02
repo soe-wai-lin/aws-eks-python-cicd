@@ -11,7 +11,10 @@ node_desired_size  = 2
 node_min_size      = 2
 node_max_size      = 4
 
-eks_admin_role_arns = [
-  "arn:aws:iam::191159496864:role/aws-eks-python-cicd-dev-apply",
-  "arn:aws:iam::191159496864:user/swlmgmt01"
-]
+eks_admin_role_arns = {
+  human_admin = "arn:aws:iam::191159496864:user/swlmgmt01"
+}
+
+eks_deploy_role_arns = {
+  github_actions_deploy = "arn:aws:iam::191159496864:role/aws-eks-python-cicd-dev-deploy"
+}

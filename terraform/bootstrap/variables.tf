@@ -10,7 +10,12 @@ variable "github_repository" {
   description = "GitHub repository in OWNER/REPOSITORY format"
   type        = string
 }
-variable "tf_state_bucket" {
-  description = "Globally unique S3 bucket name for Terraform state"
+variable "dev_tf_state_bucket" {
+  description = "Globally unique S3 bucket name for Dev Terraform state"
+  type        = string
+}
+
+variable "prod_tf_state_bucket" {
+  description = "Globally unique S3 bucket name for Production Terraform state"
   type        = string
 }

@@ -22,8 +22,9 @@ module "vpc" {
   }
 
   tags = {
-    Project   = var.name
-    ManagedBy = "Terraform"
+    Project     = var.name
+    Environment = var.environment
+    ManagedBy   = "Terraform"
   }
 }
 

@@ -1,21 +1,39 @@
-# Python API on AWS EKS - GitHub Actions CI/CD
+# Python API on AWS EKS - Dev/Production CI/CD
 
-This repository deploys a Python API from Docker to Amazon ECR and Amazon EKS.
-Infrastructure and application delivery are separate workflows, with isolated `dev`
-and `prod` GitHub Environments and Terraform state.
+This repository deploys a Python API to Amazon EKS using Docker, Amazon ECR,
+Terraform and GitHub Actions. Infrastructure and application deployment are
+separate workflows. Dev and production have separate GitHub Environments,
+Terraform state, ECR repositories, EKS clusters and OIDC roles.
+
+## Target architecture
+
+| Item | Dev | Production |
+|---|---|---|
+| Git branch | `dev` | `main` |
+| GitHub Environment | `dev` | `prod` |
+| Terraform directory | `terraform/environments/dev` | `terraform/environments/prod` |
+| State key | `aws-eks-python-cicd/dev/terraform.tfstate` | `aws-eks-python-cicd/prod/terraform.tfstate` |
+| ECR repository | `python-api-dev` | `python-api-prod` |
+| EKS cluster | `python-api-dev` | `python-api-prod` |
+| Worker size | `t3.small` | `t3.medium` |
+
+The Kubernetes Service is `LoadBalancer`, using an AWS Network Load Balancer.
+The repository uses standard EKS managed node groups, not EKS Auto Mode.
+Ingress and IngressClass resources are not used.
 
 ## Repository structure
 
 ```text
 .github/workflows/
-├── dev-app-deploy.yml
 ├── dev-infrastructure.yml
+├── dev-app-deploy.yml
 ├── dev-destroy.yml
-├── prod-app-deploy.yml
 ├── prod-infrastructure.yml
+├── prod-app-deploy.yml
 └── prod-destroy.yml
+
 terraform/
-├── bootstrap/                 # OIDC provider, bootstrap IAM role, state bucket
+├── bootstrap/
 ├── modules/
 │   ├── network/
 │   ├── eks/
@@ -23,78 +41,81 @@ terraform/
 └── environments/
     ├── dev/
     └── prod/
+
+k8s/
+├── namespace.yaml
+├── configmap.yaml
+├── deployment.yaml
+├── service.yaml
+├── kustomization.yaml
+└── overlays/
+    ├── dev/
+    └── prod/
 ```
 
-## Prerequisites
+## Branching and promotion
 
-- AWS CLI v2, Terraform 1.10 or later, kubectl, Docker and Git.
-- Permission to create IAM, OIDC, S3, VPC, EKS and ECR resources.
-- A GitHub repository and administrator access to its Actions settings.
-- A supported EKS Kubernetes version in the selected region.
-- Separate AWS accounts or clearly isolated resource prefixes for dev and prod.
+1. Develop and test on a feature branch.
+2. Open a pull request targeting `dev`.
+3. Dev PR checks run tests and Terraform plan only.
+4. Merge to `dev` to run Dev infrastructure/application deployment.
+5. Open a pull request from `dev` to `main`.
+6. Main PR checks run tests and Terraform plan only.
+7. Merge to `main` to run Production infrastructure/application deployment.
 
-The example region is `ap-southeast-1`. The Terraform configurations currently
-use `t3.small` worker nodes for dev and `t3.medium` worker nodes for prod.
+Production never rebuilds the application. It resolves the source image from
+the Dev ECR repository, verifies the source digest, and copies that exact image
+content/digest to Prod ECR before deploying.
 
-# Step-by-step AWS and GitHub setup
+For a merge commit on `main`, the workflow queries the associated pull request
+and uses the original PR head SHA to locate the Dev image. A manual
+`workflow_dispatch` may instead supply an explicitly approved
+`sha256:...` Dev image digest.
 
-The steps below describe the full setup. Replace example account IDs, repository
-names and bucket names with values for your deployment.
+## Terraform
 
-## 1. Choose state and naming values
+The environment configurations reuse local network, EKS and ECR modules.
+Existing resource names, state buckets, state keys and VPC CIDRs are preserved.
+Dev and production use separate state keys and separate environment variables.
 
-Use separate Terraform state keys:
+Terraform state uses S3:
 
 ```text
 aws-eks-python-cicd/dev/terraform.tfstate
 aws-eks-python-cicd/prod/terraform.tfstate
 ```
 
-Use separate, globally unique S3 buckets when strict isolation is required.
-Using separate AWS accounts is strongest. If accounts are shared, use separate
-buckets, state keys, ECR repositories and cluster names.
+The workflows use `use_lockfile=true`. Terraform plan artifacts are uploaded
+with short retention and applied only by the matching environment apply job.
 
-For this repository, the environment-specific Terraform names are:
+Infrastructure and destroy operations for the same environment share a
+concurrency group. Application deployment has a separate concurrency group.
+Active applies and destroys are not cancelled.
 
-```text
-dev:  python-api-dev
-prod: python-api-prod
-```
+## Bootstrap
 
-## 2. Create the GitHub OIDC provider and Terraform state bucket
-
-The bootstrap Terraform creates:
-
-- the GitHub Actions OIDC provider;
-- a starter GitHub Actions IAM role;
-- an S3 state bucket;
-- versioning, encryption and public-access blocking for the bucket.
-
-The starter role trusts only:
-
-```text
-repo:OWNER/REPOSITORY:ref:refs/heads/main
-```
-
-Run bootstrap from a trusted workstation with local AWS credentials:
+Run bootstrap from a trusted workstation using local AWS credentials:
 
 ```bash
-aws configure
-# or authenticate with your AWS SSO profile
-
 cd terraform/bootstrap
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-Set values in `terraform/bootstrap/terraform.tfvars`:
+Set separate, globally unique bucket names:
 
 ```hcl
 github_repository = "OWNER/REPOSITORY"
-tf_state_bucket   = "globally-unique-terraform-state-bucket"
+dev_tf_state_bucket  = "GLOBALLY_UNIQUE_DEV_STATE_BUCKET"
+prod_tf_state_bucket = "GLOBALLY_UNIQUE_PROD_STATE_BUCKET"
 aws_region        = "ap-southeast-1"
 ```
 
-Initialize and apply:
+Use `OWNER/REPOSITORY` in `github_repository`, not a GitHub URL or `.git`
+suffix. For example, the repository owner is `OWNER` and the repository name
+is `REPOSITORY`. The AWS account ID belongs in the IAM trust-policy
+`Principal.Federated` ARN, not in `github_repository`.
+
+Then:
 
 ```bash
 terraform init
@@ -105,383 +126,294 @@ terraform apply
 terraform output
 ```
 
-Record:
+Bootstrap creates or reuses the GitHub OIDC provider and separate Dev and Prod
+Terraform state buckets. It does not create the environment-specific
+plan/apply/ECR/deploy roles.
+Those roles must be created manually using the exact policies in
+[`docs/aws-iam/policies.md`](docs/aws-iam/policies.md).
 
-- `github_actions_role_arn`
-- `tf_state_bucket`
+## GitHub Actions OIDC roles
 
-The bootstrap role currently attaches `AdministratorAccess`. This is a learning
-starter only. Before using production, replace it with least-privilege policies
-described below.
-
-If the GitHub OIDC provider already exists in the AWS account, import or reuse
-it instead of creating a duplicate.
-
-## 3. Create plan and apply IAM roles
-
-The workflows expect separate variables:
+Create four roles per environment:
 
 ```text
-AWS_ROLE_ARN_PLAN
-AWS_ROLE_ARN_APPLY
+Dev:
+aws-eks-python-cicd-dev-plan
+aws-eks-python-cicd-dev-apply
+aws-eks-python-cicd-dev-ecr-push
+aws-eks-python-cicd-dev-deploy
+
+Prod:
+aws-eks-python-cicd-prod-plan
+aws-eks-python-cicd-prod-apply
+aws-eks-python-cicd-prod-ecr-push
+aws-eks-python-cicd-prod-deploy
 ```
 
-Use at least two roles per environment:
+Each role trust policy must use the GitHub OIDC subject format. This is a
+sample; replace `ACCOUNT_ID`, `REPOSITORY_OWNER`, `REPOSITORY_OWNER_ID`,
+`REPOSITORY_NAME`, `REPOSITORY_ID` and the environment:
 
-- **Plan role:** read-only infrastructure access plus backend state read access.
-- **Apply role:** permissions required to create/update/delete infrastructure,
-  push to ECR and deploy to EKS.
-
-For strict separation, create:
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {
+                "Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+                "StringEquals": {
+                    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                    "token.actions.githubusercontent.com:sub": "repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:dev"
+                }
+            }
+        }
+    ]
+}
+```
 
 ```text
-dev-plan
-dev-apply
-prod-plan
-prod-apply
+Prod subject:
+repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:prod
 ```
 
-Configure each role's trust policy for the matching GitHub Environment subject:
+The repository subject includes GitHub numeric owner and repository IDs:
 
 ```text
-repo:OWNER/REPOSITORY:environment:dev
-repo:OWNER/REPOSITORY:environment:prod
+repo:REPOSITORY_OWNER@REPOSITORY_OWNER_ID/REPOSITORY_NAME@REPOSITORY_ID:environment:ENVIRONMENT
 ```
 
-The trust policy must also allow `sts.amazonaws.com` as the audience and
-`sts:AssumeRoleWithWebIdentity` as the action. Limit the `sub` condition to the
-environment subject, or to a narrower branch/ref rule if required.
+The workflow never uses static AWS access keys.
 
-### Minimum policy direction
+Role responsibilities:
 
-Do not copy AdministratorAccess into production. Scope permissions to the
-account, region, state bucket and resources used by this repository.
+- Plan: Terraform init/refresh/plan and read-only AWS access.
+- Apply: Terraform state and resource create/update/delete.
+- ECR push: Dev image push; Prod promotion also reads Dev and writes Prod ECR.
+- EKS deploy: `eks:DescribeCluster` plus namespace-scoped Kubernetes access.
 
-Plan role requirements include:
+The Plan, ECR Push and EKS Deploy roles do not receive
+`AmazonEKSClusterAdminPolicy`.
 
-- S3 `GetObject`, `PutObject` and `DeleteObject` for the Terraform lock object
-  as required by the backend;
-- S3 `ListBucket` and state reads;
-- AWS read APIs for VPC, IAM, EKS, ECR and related resources;
-- STS access used by the AWS credentials action.
+## EKS access entries
 
-Apply role requirements include plan permissions plus create/update/delete
-permissions for:
+Terraform creates named access entries:
 
-- S3 backend resources;
-- VPC, subnets, route tables, Internet Gateway, NAT Gateway and endpoints;
-- IAM roles and policies used by EKS;
-- EKS cluster and managed node group;
-- ECR repository and lifecycle policy;
-- CloudWatch Logs/resources required by the EKS module;
-- ECR push permissions for application deployment;
-- EKS describe/update permissions and Kubernetes API access.
+- administrators receive `AmazonEKSClusterAdminPolicy` at cluster scope;
+- deploy roles receive `AmazonEKSEditPolicy` at namespace scope;
+- the application namespace is `python-api`.
 
-The plan role and apply role must also be trusted by GitHub Actions through
-OIDC. No AWS access keys or secrets should be stored in GitHub.
+The Dev and Prod deploy role ARNs are stored in their matching
+`eks_deploy_role_arns` Terraform maps. Admin roles are stored in
+`eks_admin_role_arns`. Meaningful keys are used for both maps.
 
-After creating plan/apply roles, update the environment-level GitHub variables
-with their ARNs.
+Do not add Plan, ECR Push or Apply roles to the cluster-admin access entry.
 
-## 4. Configure the GitHub `dev` Environment
+## GitHub Environment configuration
 
-In GitHub:
+Create `dev` and `prod` in **Settings -> Environments**.
 
-1. Open **Settings -> Environments**.
-2. Select or create `dev`.
-3. Optionally require reviewers and restrict deployment branches to `main`.
-4. Open **Environment variables** and add:
+### Dev environment variables
 
-| Variable | Example value |
+| Variable | Value |
 |---|---|
 | `AWS_REGION` | `ap-southeast-1` |
-| `AWS_ROLE_ARN_PLAN` | `arn:aws:iam::<DEV_ACCOUNT>:role/dev-plan` |
-| `AWS_ROLE_ARN_APPLY` | `arn:aws:iam::<DEV_ACCOUNT>:role/dev-apply` |
+| `AWS_ROLE_ARN_PLAN` | Dev plan role ARN |
+| `AWS_ROLE_ARN_APPLY` | Dev apply role ARN |
+| `AWS_ROLE_ARN_ECR_PUSH` | Dev ECR push role ARN |
+| `AWS_ROLE_ARN_EKS_DEPLOY` | Dev deploy role ARN |
 
-5. Open **Environment secrets** and add:
+### Dev environment secret
 
 | Secret | Value |
 |---|---|
-| `TF_STATE_BUCKET` | Dev Terraform state bucket name |
+| `TF_STATE_BUCKET` | Dev state bucket |
 
-The environment subject for OIDC should be:
+### Prod environment variables
 
-```text
-repo:OWNER/REPOSITORY:environment:dev
-```
-
-Use the dev Terraform backend state key:
-
-```text
-aws-eks-python-cicd/dev/terraform.tfstate
-```
-
-Dev configuration is in
-[`terraform/environments/dev/terraform.tfvars`](terraform/environments/dev/terraform.tfvars).
-
-## 5. Configure the GitHub `prod` Environment
-
-In GitHub:
-
-1. Open **Settings -> Environments**.
-2. Select or create `prod`.
-3. Add required reviewers and restrict deployments to protected `main`/release
-   refs. Production should not deploy without explicit approval.
-4. Open **Environment variables** and add:
-
-| Variable | Example value |
+| Variable | Value |
 |---|---|
 | `AWS_REGION` | `ap-southeast-1` |
-| `AWS_ROLE_ARN_PLAN` | `arn:aws:iam::<PROD_ACCOUNT>:role/prod-plan` |
-| `AWS_ROLE_ARN_APPLY` | `arn:aws:iam::<PROD_ACCOUNT>:role/prod-apply` |
+| `AWS_ROLE_ARN_PLAN` | Prod plan role ARN |
+| `AWS_ROLE_ARN_APPLY` | Prod apply role ARN |
+| `AWS_ROLE_ARN_ECR_PUSH` | Prod ECR promotion role ARN |
+| `AWS_ROLE_ARN_EKS_DEPLOY` | Prod deploy role ARN |
 
-5. Open **Environment secrets** and add:
+### Prod environment secrets
 
 | Secret | Value |
 |---|---|
-| `TF_STATE_BUCKET` | Prod Terraform state bucket name |
+| `TF_STATE_BUCKET` | Prod state bucket |
+| `DEV_TF_STATE_BUCKET` | Dev state bucket, used to read Dev outputs |
 
-The environment subject for OIDC should be:
+Recommended environment protection:
 
-```text
-repo:OWNER/REPOSITORY:environment:prod
-```
+- required reviewers for production apply/deploy/destroy;
+- deployment branch restriction to `main`;
+- required reviewers for Dev destroy;
+- branch protection and required status checks on `dev` and `main`.
 
-Use the prod Terraform backend state key:
+## Workflow behavior
 
-```text
-aws-eks-python-cicd/prod/terraform.tfstate
-```
+### Dev
 
-Prod configuration is in
-[`terraform/environments/prod/terraform.tfvars`](terraform/environments/prod/terraform.tfvars).
-It uses `t3.medium` worker nodes and `python-api-prod` resource naming.
+- PR targeting `dev`: application tests plus Terraform plan.
+- Push to `dev`: Terraform apply and application deployment.
+- Manual dispatch: can run plan or apply and application deployment.
+- `dev-destroy.yml`: manual, requires `DESTROY-DEV`, only runs from `dev`.
 
-## 6. Protect branches and environment deployments
+### Production
 
-Recommended GitHub settings:
+- PR targeting `main`: application tests plus Terraform plan.
+- Push to `main`: Terraform apply and production image promotion/deployment.
+- Manual dispatch: test/build validation and approved-digest promotion.
+- `prod-destroy.yml`: manual, requires `DESTROY-PROD`, only runs from `main`.
 
-- Require pull request reviews before merging to `main`.
-- Require workflow/status checks for Terraform and application validation.
-- Prevent direct production pushes or require a protected release branch.
-- Require reviewers for `prod` infrastructure apply and application deploy.
-- Enable the environment wait timer if a review delay is required.
-- Consider separate workflow approval for destroy.
+Pull requests never apply infrastructure or deploy applications.
 
-The workflows use environment-scoped variables and secrets. Repository-level
-variables are not required for the current environment-scoped design.
+## Kubernetes
 
-# Infrastructure and application workflows
+Reusable manifests are in `k8s/`. Dev and Prod overlays set
+`APP_ENV=dev` and `APP_ENV=prod`.
 
-## Dev workflows
+The Deployment includes:
 
-- `dev-infrastructure.yml`
-  - runs format, init, validate and plan;
-  - uses the dev plan role;
-  - applies a reviewed plan to the dev environment;
-  - uses `terraform/environments/dev`.
-- `dev-app-deploy.yml`
-  - runs pytest and builds the Docker image;
-  - reads ECR/EKS outputs from dev Terraform state;
-  - pushes a commit-SHA-tagged image;
-  - updates and waits for the Kubernetes deployment;
-  - uses the dev environment.
-- `dev-destroy.yml`
-  - is manually dispatched;
-  - requires typing `DESTROY-DEV`;
-  - destroys `terraform/environments/dev`.
+- readiness, liveness and startup probes;
+- CPU/memory requests and limits;
+- non-root runtime;
+- read-only root filesystem;
+- dropped Linux capabilities;
+- RuntimeDefault seccomp;
+- rolling update with zero unavailable replicas;
+- immutable digest-based image updates.
 
-## Prod workflows
+The Service remains `type: LoadBalancer` and creates an AWS Network Load
+Balancer. No Ingress or IngressClass is included.
 
-- `prod-infrastructure.yml`
-  - runs format, init, validate and plan;
-  - uses the prod plan role;
-  - applies through the protected prod environment;
-  - uses `terraform/environments/prod`.
-- `prod-app-deploy.yml`
-  - runs pytest and builds the Docker image;
-  - reads ECR/EKS outputs from prod Terraform state;
-  - pushes a commit-SHA-tagged image;
-  - updates and waits for the Kubernetes deployment;
-  - uses the prod environment.
-- `prod-destroy.yml`
-  - is manually dispatched;
-  - requires typing `DESTROY-PROD`;
-  - destroys `terraform/environments/prod`.
+For a production internet-facing NLB, configure approved source CIDRs and
+AWS security controls using the appropriate AWS/organization policy. The
+repository does not assume a public source CIDR.
 
-Application workflows do not provision infrastructure. An application change
-reads existing Terraform outputs, while infrastructure changes are delivered
-through the infrastructure workflow.
+## Deploy sequence
 
-# Deploy dev
-
-## 1. Review dev Terraform
+### Dev
 
 ```bash
-cd terraform/environments/dev
-cat terraform.tfvars
+git checkout dev
+git pull
+# merge approved changes
+git push origin dev
 ```
 
-Confirm the region, CIDRs, environment name and `t3.small` worker configuration.
+The Dev infrastructure workflow applies infrastructure. The Dev app workflow:
 
-## 2. Run dev infrastructure
+1. tests and builds;
+2. pushes the commit-SHA image;
+3. resolves the immutable digest;
+4. deploys using the digest;
+5. verifies rollout.
 
-Push a change under `terraform/**` or run `dev-infrastructure.yml` manually.
-The workflow performs formatting, initialization, validation and planning.
-On `main`, it proceeds to apply through the `dev` environment.
-
-For a local equivalent:
+### Production
 
 ```bash
-terraform init \
-  -backend-config="bucket=DEV_STATE_BUCKET" \
-  -backend-config="key=aws-eks-python-cicd/dev/terraform.tfstate" \
-  -backend-config="region=ap-southeast-1" \
-  -backend-config="encrypt=true" \
-  -backend-config="use_lockfile=true"
-
-terraform fmt -recursive
-terraform validate
-terraform plan -var-file=terraform.tfvars
-terraform apply -var-file=terraform.tfvars
+# merge dev into main using the repository's approved process
+git checkout main
+git pull
+git push origin main
 ```
 
-## 3. Deploy the dev application
+The Prod app workflow:
 
-Push a change under `app/**`, `k8s/**`, `Dockerfile` or the dev workflow.
-The workflow tests the application, builds the image, pushes the commit-SHA tag,
-updates kubeconfig and applies the Kubernetes manifests.
+1. resolves the original Dev build SHA from the associated PR when available;
+2. verifies the exact image digest in Dev ECR;
+3. copies that digest to Prod ECR;
+4. verifies the Prod digest matches;
+5. deploys the digest to Prod EKS;
+6. verifies rollout.
 
-## 4. Verify dev
+Manual promotion accepts an approved `sha256:...` digest.
+
+## Verify
+
+Dev:
 
 ```bash
-aws eks update-kubeconfig \
-  --region ap-southeast-1 \
-  --name python-api-dev
-
+aws eks update-kubeconfig --region ap-southeast-1 --name python-api-dev
 kubectl get nodes
 kubectl get pods,svc -n python-api
 kubectl rollout status deployment/python-api -n python-api --timeout=5m
 ```
 
-# Deploy prod
-
-## 1. Review prod Terraform
+Prod:
 
 ```bash
-cd terraform/environments/prod
-cat terraform.tfvars
-```
-
-Confirm:
-
-- `environment = "prod"`;
-- independent prod VPC CIDRs;
-- `t3.medium` worker nodes;
-- desired/min/max capacity;
-- prod EKS admin role ARNs.
-
-## 2. Run prod infrastructure
-
-Push a change under `terraform/**` or run `prod-infrastructure.yml` manually.
-The workflow performs plan validation and uses required prod environment
-approval before apply.
-
-For a local equivalent:
-
-```bash
-terraform init \
-  -backend-config="bucket=PROD_STATE_BUCKET" \
-  -backend-config="key=aws-eks-python-cicd/prod/terraform.tfstate" \
-  -backend-config="region=ap-southeast-1" \
-  -backend-config="encrypt=true" \
-  -backend-config="use_lockfile=true"
-
-terraform fmt -recursive
-terraform validate
-terraform plan -var-file=terraform.tfvars
-terraform apply -var-file=terraform.tfvars
-```
-
-Do not run the prod apply without reviewing the plan and obtaining the required
-prod environment approval.
-
-## 3. Deploy the prod application
-
-Push an application change or run `prod-app-deploy.yml` manually. The workflow:
-
-1. runs pytest;
-2. builds the Docker image;
-3. reads the prod ECR URL and EKS cluster name from Terraform state;
-4. pushes the commit-SHA image;
-5. updates kubeconfig;
-6. applies Kubernetes manifests;
-7. updates the deployment image;
-8. waits for rollout completion.
-
-## 4. Verify prod
-
-```bash
-aws eks update-kubeconfig \
-  --region ap-southeast-1 \
-  --name python-api-prod
-
+aws eks update-kubeconfig --region ap-southeast-1 --name python-api-prod
 kubectl get nodes
 kubectl get pods,svc -n python-api
 kubectl rollout status deployment/python-api -n python-api --timeout=5m
 ```
 
-# Destroy an environment
+## Destroy
 
-Destroy workflows are intentionally manual:
+Destroy workflows are manual and environment-protected:
 
 ```text
 dev-destroy.yml  -> type DESTROY-DEV
 prod-destroy.yml -> type DESTROY-PROD
 ```
 
-Run the destroy workflow only after:
+Before destroy:
 
-- confirming the environment and AWS account;
-- backing up required state/data;
-- obtaining required approvals;
-- verifying the Terraform state key;
-- accepting that ECR, EKS, VPC and related resources will be removed.
+- confirm AWS account and environment;
+- confirm the expected Terraform state key;
+- back up required data;
+- obtain environment approval;
+- verify no shared resources are in scope.
 
-# Verification and local development
+## Local validation
 
-Test the application locally:
+Run from the repository root:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r app/requirements.txt
-pip install pytest
 pytest -q app/tests
-python app/src/main.py
+docker build -t python-api:test .
+terraform fmt -recursive
+terraform fmt -check -recursive
+terraform -chdir=terraform/bootstrap init -backend=false
+terraform -chdir=terraform/bootstrap validate
+terraform -chdir=terraform/environments/dev init -backend=false
+terraform -chdir=terraform/environments/dev validate
+terraform -chdir=terraform/environments/prod init -backend=false
+terraform -chdir=terraform/environments/prod validate
+kubectl kustomize k8s/overlays/dev
+kubectl kustomize k8s/overlays/prod
 ```
 
-Build and run it as a container:
+Do not run `terraform apply` or `terraform destroy` as part of local validation.
 
-```bash
-docker build -t python-api:local .
-docker run --rm -p 8080:8080 python-api:local
-curl http://localhost:8080/healthz
-```
+## Manual AWS and GitHub setup
 
-# Security and operational recommendations
+The repository contains configuration and exact IAM policy guidance, but the
+following cannot and should not be performed by this repository:
 
-- Replace bootstrap `AdministratorAccess` with least-privilege policies.
-- Use separate AWS accounts or isolated resources and state for prod.
-- Require pull request reviews and protected branch rules.
-- Require prod environment reviewers for apply/deploy/destroy.
-- Pin third-party GitHub Actions to full commit SHAs.
-- Restrict EKS public endpoint CIDRs where possible.
-- Use private EKS API access where operationally feasible.
-- Use multi-AZ NAT for production resilience.
-- Add pod resource requests/limits, autoscaling and disruption controls.
-- Add centralized logging, metrics and alerting.
-- Use AWS Secrets Manager or another approved secret manager.
-- Scan and sign container images before production promotion.
-- Never store AWS access keys in GitHub.
-- Review every Terraform plan before applying infrastructure.
+- creating IAM roles and OIDC trust relationships;
+- creating GitHub Environments and protection rules;
+- setting GitHub variables/secrets;
+- configuring AWS account-specific public API CIDRs;
+- approving production deployments;
+- applying or destroying AWS infrastructure.
+
+Before production:
+
+- replace broad Terraform apply permissions with account/resource-scoped policies;
+- restrict EKS public endpoint CIDRs;
+- restrict the NLB source CIDRs;
+- use multi-AZ NAT;
+- add autoscaling and PodDisruptionBudget;
+- add centralized logging, metrics and alerting;
+- use AWS Secrets Manager or an approved secret manager;
+- scan and sign images;
+- pin third-party GitHub Actions to full commit SHAs.

@@ -40,22 +40,18 @@ resource "aws_iam_role" "github_actions" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub" = [
+            "repo:${var.github_repository}:environment:dev",
+            "repo:${var.github_repository}:environment:prod"
+          ]
         }
       }
     }]
   })
 }
 
-# Starter policy for learning. Replace AdministratorAccess with least-privilege
-# permissions scoped to the Terraform resources, ECR repository and EKS cluster.
-resource "aws_iam_role_policy_attachment" "admin" {
-  role       = aws_iam_role.github_actions.name
-  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
-}
-
 resource "aws_s3_bucket" "tf_state" {
-  bucket = var.tf_state_bucket
+  bucket = var.dev_tf_state_bucket
 }
 
 resource "aws_s3_bucket_versioning" "tf_state" {
@@ -78,10 +74,38 @@ resource "aws_s3_bucket_public_access_block" "tf_state" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket" "prod_tf_state" {
+  bucket = var.prod_tf_state_bucket
+}
+
+resource "aws_s3_bucket_versioning" "prod_tf_state" {
+  bucket = aws_s3_bucket.prod_tf_state.id
+  versioning_configuration { status = "Enabled" }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "prod_tf_state" {
+  bucket = aws_s3_bucket.prod_tf_state.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "prod_tf_state" {
+  bucket                  = aws_s3_bucket.prod_tf_state.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
 output "github_actions_role_arn" {
   value = aws_iam_role.github_actions.arn
 }
 
-output "tf_state_bucket" {
+output "dev_tf_state_bucket" {
   value = aws_s3_bucket.tf_state.bucket
+}
+
+output "prod_tf_state_bucket" {
+  value = aws_s3_bucket.prod_tf_state.bucket
 }
